@@ -1,30 +1,80 @@
-name: Build APK
+name: Build TVBoxOS APK
 
 on:
   workflow_dispatch:
   push:
-    branches: [ main ]
+    branches:
+      - main
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
 
-      - name: Setup JDK 11
+    steps:
+      - name: Checkout 我的 fork
+        uses: actions/checkout@v4
+
+      - name: 设置 JDK 11
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '11'
 
-      - uses: gradle/actions/setup-gradle@v4
+      - name: 设置 Python 3.10（Chaquopy 需要）
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
 
-      - name: Build
+      - name: 设置 Gradle 缓存
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: 注入签名配置
+        run: |
+          python3 - <<'PY'
+          import base64
+          from pathlib import Path
+
+          p = Path('app/build.gradle')
+          s = p.read_text(encoding='utf-8')
+
+          def clean(b64):
+              return base64.b64decode(b64).decode().replace('\\\n', '\n').rstrip('\\')
+
+          sig_configs = clean('ICAgIHNpZ25pbmdDb25maWdzIHtcCiAgICAgICAgaWYgKHByb2plY3QuaGFzUHJvcGVydHkoIlJFTEVBU0VfU1RPUkVfRklMRSIpKSB7XAogICAgICAgICAgICBteUNvbmZpZyB7XAogICAgICAgICAgICAgICAgc3RvcmVGaWxlIGZpbGUoUkVMRUFTRV9TVE9SRV9GSUxFKVwKICAgICAgICAgICAgICAgIHN0b3JlUGFzc3dvcmQgUkVMRUFTRV9TVE9SRV9QQVNTV09SRFwKICAgICAgICAgICAgICAgIGtleUFsaWFzIFJFTEVBU0VfS0VZX0FMSUFTXAogICAgICAgICAgICAgICAga2V5UGFzc3dvcmQgUkVMRUFTRV9LRVlfUEFTU1dPUkRcCiAgICAgICAgICAgICAgICB2MVNpZ25pbmdFbmFibGVkIHRydWVcCiAgICAgICAgICAgICAgICB2MlNpZ25pbmdFbmFibGVkIHRydWVcCiAgICAgICAgICAgICAgICBlbmFibGVWM1NpZ25pbmcgPSB0cnVlXAogICAgICAgICAgICAgICAgZW5hYmxlVjRTaWduaW5nID0gdHJ1ZVwKICAgICAgICAgICAgfVwKICAgICAgICB9XAogICAgfVwKXA==')
+          sig_config = clean('ICAgICAgICAgICAgaWYgKHByb2plY3QuaGFzUHJvcGVydHkoIlJFTEVBU0VfU1RPUkVfRklMRSIpKSB7XAogICAgICAgICAgICAgICAgc2lnbmluZ0NvbmZpZyBzaWduaW5nQ29uZmlncy5teUNvbmZpZ1wKICAgICAgICAgICAgfVwK')
+
+          if 'signingConfigs' in s:
+              print('skip: signingConfigs already exists')
+          else:
+              for token in ('    defaultConfig {', '        debug {', '        release {'):
+                  assert token in s, f'not found: {token}'
+              s = s.replace('    defaultConfig {', sig_configs + '    defaultConfig {', 1)
+              s = s.replace('        debug {', '        debug {\n' + sig_config, 1)
+              s = s.replace('        release {', '        release {\n' + sig_config, 1)
+              p.write_text(s, encoding='utf-8')
+              print('signing config injected')
+          PY
+
+          cp .github/workflows/TVBoxOSC.jks app/TVBoxOSC.jks
+
+          cat >> gradle.properties <<'EOF'
+
+          RELEASE_STORE_FILE=./TVBoxOSC.jks
+          RELEASE_KEY_ALIAS=TVBoxOSC
+          RELEASE_STORE_PASSWORD=TVBoxOSC
+          RELEASE_KEY_PASSWORD=TVBoxOSC
+          EOF
+
+          sed -i 's/^#\(org.gradle.jvmargs=.*\)/\1/' gradle.properties
+
+      - name: 构建 Release APK
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --stacktrace
+          ./gradlew assembleRelease --build-cache --parallel --warning-mode all
 
-      - uses: actions/upload-artifact@v4
+      - name: 上传 APK
+        uses: actions/upload-artifact@v4
         with:
-          name: TVBox-debug
-          path: app/build/outputs/apk/debug/*.apk
+          name: TVBoxOS-APK
+          path: app/build/outputs/apk/**/release/*.apk
+          if-no-files-found: error
